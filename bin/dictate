@@ -1,45 +1,84 @@
 #!/usr/bin/env bash
 # Toggle push-to-talk dictation. First press records, second press transcribes
-# and types the result into whatever window has focus.
+# and delivers the text to the focused window (or the clipboard).
 set -euo pipefail
 
-RUN="${XDG_RUNTIME_DIR:-/tmp}"
+SHARE="${DICTATE_SHARE:-$HOME/.local/share/dictate}"
+RUN="${XDG_RUNTIME_DIR:-/tmp/dictate-$(id -u)}"
 PIDFILE="$RUN/dictate.pid"
 WAV="$RUN/dictate.wav"
-SOCK="$RUN/dictate.sock"
+SOCK="${DICTATE_SOCKET:-$RUN/dictate.sock}"
 MAX_SECONDS="${DICTATE_MAX_SECONDS:-120}"
+mkdir -p "$RUN"
 
-notify() { notify-send -a Dictate -t "${2:-2000}" -h string:x-canonical-private-synchronous:dictate "$1"; }
+notify() {
+  command -v notify-send >/dev/null || return 0
+  notify-send -a Dictate -t "${2:-2000}" \
+    -h string:x-canonical-private-synchronous:dictate "$1"
+}
+
+die() { notify "$1" 4000; echo "dictate: $1" >&2; exit 1; }
+
+# Pick a recorder: PulseAudio/PipeWire first, ALSA as fallback.
+start_recording() {
+  if command -v parecord >/dev/null; then
+    parecord --channels=1 --rate=16000 --file-format=wav "$WAV"
+  elif command -v arecord >/dev/null; then
+    arecord -q -f S16_LE -c1 -r16000 -t wav "$WAV"
+  else
+    die "No recorder found (install pulseaudio-utils or alsa-utils)"
+  fi
+}
+
+# Deliver text. DICTATE_OUTPUT=clipboard, or a custom DICTATE_TYPE_CMD where
+# {} is replaced by the text, else autodetect a typing tool for the session.
+deliver() {
+  local text=$1
+
+  if [[ "${DICTATE_OUTPUT:-}" == "clipboard" ]]; then
+    if command -v wl-copy >/dev/null; then printf '%s' "$text" | wl-copy
+    elif command -v xclip >/dev/null; then printf '%s' "$text" | xclip -selection clipboard
+    elif command -v xsel >/dev/null; then printf '%s' "$text" | xsel --clipboard --input
+    else die "No clipboard tool (install wl-clipboard or xclip)"
+    fi
+    return
+  fi
+
+  if [[ -n "${DICTATE_TYPE_CMD:-}" ]]; then
+    "${SHELL:-/bin/sh}" -c "${DICTATE_TYPE_CMD//\{\}/\"\$1\"}" _ "$text"
+  elif [[ "${XDG_SESSION_TYPE:-}" != wayland ]] && command -v xdotool >/dev/null; then
+    xdotool type --clearmodifiers --delay 1 -- "$text"
+  elif command -v wtype >/dev/null; then
+    wtype -- "$text"
+  elif command -v ydotool >/dev/null; then
+    ydotool type -- "$text"
+  else
+    die "No typing tool. Install xdotool (X11) or wtype/ydotool (Wayland), or set DICTATE_OUTPUT=clipboard"
+  fi
+}
 
 if [[ -f "$PIDFILE" ]]; then
   pid=$(<"$PIDFILE")
   rm -f "$PIDFILE"
   kill "$pid" 2>/dev/null || true
-  # parecord flushes on SIGTERM; give it a moment to close the wav header.
+  # Recorders flush on SIGTERM; give them a moment to close the wav header.
   for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
 
-  [[ -s "$WAV" ]] || { notify "No audio captured"; exit 1; }
-  notify "Transcribing..." 8000
+  [[ -s "$WAV" ]] || die "No audio captured"
+  notify "Transcribing..." 10000
 
-  if ! text=$("$HOME/.local/share/dictate/venv/bin/python" \
-      "$HOME/.local/share/dictate/client.py" "$SOCK" "$WAV"); then
-    notify "Dictate daemon not responding" 4000
-    exit 1
-  fi
+  text=$("$SHARE/venv/bin/python" "$SHARE/client.py" "$SOCK" "$WAV") \
+    || die "Daemon not responding (systemctl --user status dictate)"
 
-  # Whisper likes to end on a period even for fragments; keep it, but never a
-  # newline, so nothing gets submitted without the user pressing Enter.
+  # Never emit a newline: the user reviews before submitting.
   text=${text%$'\n'}
-  if [[ -z "$text" ]]; then
-    notify "Nothing heard"
-    exit 0
-  fi
+  [[ -n "$text" ]] || { notify "Nothing heard"; exit 0; }
 
-  xdotool type --clearmodifiers --delay 1 -- "$text"
+  deliver "$text"
   notify "✓ ${text:0:60}"
 else
   rm -f "$WAV"
-  parecord --channels=1 --rate=16000 --file-format=wav "$WAV" &
+  start_recording &
   rec_pid=$!
   echo "$rec_pid" >"$PIDFILE"
   notify "● Recording" 60000

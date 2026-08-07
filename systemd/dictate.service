@@ -7,6 +7,10 @@ Environment=DICTATE_MODEL=small.en
 Environment=DICTATE_DEVICE=cpu
 Environment=DICTATE_COMPUTE=int8
 Environment=OMP_NUM_THREADS=4
+# Words Whisper would otherwise guess wrong. Comma-separated, optional.
+#Environment=DICTATE_PROMPT=Kubernetes, Postgres, nginx, monorepo
+# Refuse network access once the model is cached.
+#Environment=DICTATE_OFFLINE=1
 ExecStart=%h/.local/share/dictate/venv/bin/python %h/.local/share/dictate/daemon.py
 Restart=on-failure
 RestartSec=2
