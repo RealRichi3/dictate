@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Toggle push-to-talk dictation. First press records, second press transcribes
+# and types the result into whatever window has focus.
+set -euo pipefail
+
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+PIDFILE="$RUN/dictate.pid"
+WAV="$RUN/dictate.wav"
+SOCK="$RUN/dictate.sock"
+MAX_SECONDS="${DICTATE_MAX_SECONDS:-120}"
+
+notify() { notify-send -a Dictate -t "${2:-2000}" -h string:x-canonical-private-synchronous:dictate "$1"; }
+
+if [[ -f "$PIDFILE" ]]; then
+  pid=$(<"$PIDFILE")
+  rm -f "$PIDFILE"
+  kill "$pid" 2>/dev/null || true
+  # parecord flushes on SIGTERM; give it a moment to close the wav header.
+  for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
+
+  [[ -s "$WAV" ]] || { notify "No audio captured"; exit 1; }
+  notify "Transcribing..." 8000
+
+  if ! text=$("$HOME/.local/share/dictate/venv/bin/python" \
+      "$HOME/.local/share/dictate/client.py" "$SOCK" "$WAV"); then
+    notify "Dictate daemon not responding" 4000
+    exit 1
+  fi
+
+  # Whisper likes to end on a period even for fragments; keep it, but never a
+  # newline, so nothing gets submitted without the user pressing Enter.
+  text=${text%$'\n'}
+  if [[ -z "$text" ]]; then
+    notify "Nothing heard"
+    exit 0
+  fi
+
+  xdotool type --clearmodifiers --delay 1 -- "$text"
+  notify "✓ ${text:0:60}"
+else
+  rm -f "$WAV"
+  parecord --channels=1 --rate=16000 --file-format=wav "$WAV" &
+  rec_pid=$!
+  echo "$rec_pid" >"$PIDFILE"
+  notify "● Recording" 60000
+  # Safety net: stop a forgotten recording instead of filling the disk. Only
+  # fires if this same recording is still the active one.
+  ( sleep "$MAX_SECONDS"
+    [[ -f "$PIDFILE" && "$(<"$PIDFILE")" == "$rec_pid" ]] && exec "$0"
+  ) >/dev/null 2>&1 &
+  disown
+fi
