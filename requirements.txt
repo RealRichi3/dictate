@@ -1,1 +1,4 @@
 faster-whisper>=1.1,<2
+# PyAV 14 dropped av.open(metadata_errors=...), which faster-whisper still
+# passes; pin below it or transcription raises and returns an empty string.
+av<14
