@@ -21,10 +21,13 @@ die() { notify "$1" 4000; echo "dictate: $1" >&2; exit 1; }
 
 # Pick a recorder: PulseAudio/PipeWire first, ALSA as fallback.
 start_recording() {
+  # exec so the backgrounded PID is the recorder itself, not a bash wrapper.
+  # Otherwise kill hits the wrapper and leaves the recorder orphaned: it keeps
+  # holding the mic and never flushes the wav header (-> "Nothing heard").
   if command -v parecord >/dev/null; then
-    parecord --channels=1 --rate=16000 --file-format=wav "$WAV"
+    exec parecord --channels=1 --rate=16000 --file-format=wav "$WAV"
   elif command -v arecord >/dev/null; then
-    arecord -q -f S16_LE -c1 -r16000 -t wav "$WAV"
+    exec arecord -q -f S16_LE -c1 -r16000 -t wav "$WAV"
   else
     die "No recorder found (install pulseaudio-utils or alsa-utils)"
   fi
